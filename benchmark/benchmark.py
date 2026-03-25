@@ -1,10 +1,12 @@
 import os
 import numpy as np
 import nltk
+from config import OPENROUTER_API_KEY, MODEL_NAME, BASE_URL
 from openai import OpenAI
 from rouge_score import rouge_scorer
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
+import json
 
 try:
     nltk.data.find('tokenizers/punkt')
@@ -16,45 +18,34 @@ try:
 except LookupError:
     nltk.download('punkt_tab')
 
-openrouter_api_key = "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"
-model_name = "openai/gpt-oss-20b"
+openrouter_api_key = OPENROUTER_API_KEY
+model_name = MODEL_NAME
 
 client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
+    base_url=BASE_URL,
     api_key=openrouter_api_key,
 )
 
-# Инициализация модели для семантического сходства (мультиязычная, отлично понимает русский)
-print("Загрузка модели эмбеддингов для оценки смысла...")
+print("Загрузка модели эмбеддингов")
 embedding_model = SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')
-print("Модель загружена.\n")
 
-# Наш тестовый датасет (Запрос -> Ожидаемый идеальный ответ)
-DATASET = [
-    {
-        "query": "В каком году человек впервые полетел в космос?",
-        "expected": "Человек впервые полетел в космос 12 апреля 1961 года."
-    },
-    {
-        "query": "Что такое фотосинтез?",
-        "expected": "Фотосинтез — это процесс, при котором растения под воздействием солнечного света преобразуют углекислый газ и воду в органические вещества и кислород."
-    },
-    {
-        "query": "Назови столицу Австралии.",
-        "expected": "Столицей Австралии является город Канберра."
-    }
-]
+print("Модель загружена.\n")
+DATASET_PATH = os.path.join(os.path.dirname(__file__), "dataset.json")
+try:
+    with open(DATASET_PATH, "r", encoding="utf-8") as f:
+        DATASET = json.load(f)
+except FileNotFoundError:
+    print(f"Файл {DATASET_PATH} не найден.")
 
 def generate_answer(query: str) -> str:
-    """Получает ответ от модели через OpenRouter."""
     try:
         response = client.chat.completions.create(
             model=model_name,
             messages=[
-                {"role": "system", "content": "Ты полезный ассистент. Отвечай умеренно кратко и по делу на русском языке."},
+                {"role": "system", "content": "Ты тестовая модель для бенчмарка. Отвечай умеренно кратко и по делу на русском языке."},
                 {"role": "user", "content": query}
             ],
-            temperature=0.1, # Низкая температура для более детерминированных ответов
+            temperature=0.1,
         )
         return response.choices[0].message.content.strip()
     except Exception as e:
@@ -62,22 +53,18 @@ def generate_answer(query: str) -> str:
         return ""
 
 def calculate_metrics(expected: str, generated: str) -> dict:
-    """Вычисляет BLEU, ROUGE и семантическое сходство."""
     metrics = {}
     
-    # 1. BLEU Score
     expected_tokens = nltk.word_tokenize(expected.lower(), language="russian")
     generated_tokens = nltk.word_tokenize(generated.lower(), language="russian")
-    # Используем веса для 1-грамм и 2-грамм, так как ответы могут быть короткими
+
     bleu = nltk.translate.bleu_score.sentence_bleu([expected_tokens], generated_tokens, weights=(0.5, 0.5, 0, 0))
     metrics['BLEU'] = round(bleu, 4)
-    
-    # 2. ROUGE-L Score
+
     scorer = rouge_scorer.RougeScorer(['rougeL'], use_stemmer=False)
     rouge_scores = scorer.score(expected.lower(), generated.lower())
     metrics['ROUGE-L_f1'] = round(rouge_scores['rougeL'].fmeasure, 4)
     
-    # 3. Semantic Similarity (Косинусное сходство эмбеддингов)
     emb_expected = embedding_model.encode([expected])
     emb_generated = embedding_model.encode([generated])
     cos_sim = cosine_similarity(emb_expected, emb_generated)[0][0]
@@ -111,7 +98,6 @@ def run_benchmark():
         
         results.append(metrics)
         
-    # Агрегация результатов
     if results:
         print("\n=== ИТОГОВЫЕ СРЕДНИЕ РЕЗУЛЬТАТЫ ===")
         avg_bleu = np.mean([r['BLEU'] for r in results])
